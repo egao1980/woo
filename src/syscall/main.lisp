@@ -26,6 +26,15 @@
   (fd  :int)
   (cmd :int))
 
+;; fcntl is variadic: its third argument may not go where a plain call puts
+;; it (on arm64 macOS variadic arguments are passed on the stack), so a
+;; plain foreign call sets garbage flags there. SBCL's sb-posix calls it
+;; correctly.
+#+sbcl
+(defun %fcntl/int (fd cmd arg)
+  (handler-case (sb-posix:fcntl fd cmd arg)
+    (sb-posix:syscall-error () -1)))
+#-sbcl
 (defcfun ("fcntl" %fcntl/int) :int
   (fd  :int)
   (cmd :int)
@@ -39,9 +48,9 @@
   (path :string)
   (mode mode-t))
 
-(defconstant F-GETFL 3.)
-(defconstant F-SETFL 4.)
-(defconstant O-NONBLOCK 4.)
+(defconstant F-GETFL +F-GETFL+)
+(defconstant F-SETFL +F-SETFL+)
+(defconstant O-NONBLOCK +O-NONBLOCK+)
 
 (defun set-fd-nonblock (fd enabled)
   (declare (optimize (speed 3) (safety 0)))
@@ -51,10 +60,10 @@
         -1
         (let ((new-flags
                 (if enabled
-                    (logxor current-flags O-NONBLOCK)
+                    (logior current-flags O-NONBLOCK)
                     (logand current-flags (lognot O-NONBLOCK)))))
           (declare (type fixnum new-flags))
-          (if (= new-flags current-flags)
+          (if (/= new-flags current-flags)
               (%fcntl/int fd F-SETFL new-flags)
               0)))))
 
