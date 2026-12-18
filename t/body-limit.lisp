@@ -103,6 +103,17 @@
   (setf *raw-body* (getf env :raw-body))
   :invalid-response)
 
+(deftest repeated-content-length
+  (let ((clack.test:*clack-test-handler* :woo))
+    (testing-app "Repeated Content-Length is rejected before the body"
+                 #'app
+                 (with-connection (stream)
+                   (send-request stream (format nil "Content-Length: 3~C~CContent-Length: 3"
+                                                #\Return #\Linefeed))
+                   (let ((response (receive stream)))
+                     (ok (status-line-p 400 response))
+                     (ok (search "connection: close" (string-downcase response))))))))
+
 (deftest body-limit-tests
   (let ((clack.test:*clack-test-handler* :woo))
     (with-body-limits
