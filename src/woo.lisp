@@ -200,24 +200,32 @@
     (0 :HTTP/1.0)
     (otherwise (error-invalid-http-version major minor))))
 
+(define-condition invalid-content-length (fast-http:parsing-error) ()
+  (:report "Expected a single decimal Content-Length"))
+
 (defun setup-parser (socket)
   (let ((http (make-http-request))
+        (content-length nil)
         (body-buffer (make-smart-buffer)))
     (setf (wev:socket-close-cb socket)
           (lambda (socket)
             (declare (ignore socket))
             (unless (buffer-on-memory-p body-buffer)
               (ignore-errors
-               (with-open-stream (raw-body (finalize-buffer body-buffer))
-                 (delete-stream-file raw-body))))))
+                (with-open-stream (raw-body (finalize-buffer body-buffer))
+                  (delete-stream-file raw-body))))))
     (setf (wev:socket-data socket)
           (make-parser http
                        :header-callback
                        (lambda (headers)
-                         (declare (ignore headers))
-                         (let ((content-length (http-content-length http)))
-                           (when (and content-length (< *default-disk-limit* content-length))
-                             (error 'buffer-limit-exceeded :limit *default-disk-limit*))))
+                         ;; fast-http joins repeated fields, including equal lengths.
+                         (let ((value (gethash "content-length" headers)))
+                           (when (and (stringp value) (not (integer-string-p value)))
+                             (error 'invalid-content-length)))
+                         ;; The parser counts this down as it consumes the body.
+                         (setf content-length (http-content-length http))
+                         (when (and content-length (> content-length *default-disk-limit*))
+                           (error 'buffer-limit-exceeded :limit *default-disk-limit*)))
                        :body-callback
                        (lambda (data start end)
                          (declare (type (simple-array (unsigned-byte 8) (*)) data))
@@ -248,7 +256,7 @@
                                                (vom:crit (princ-to-string e))
                                                (return-from result (handle-response http socket '(500 nil nil)))))))
                                       (let ((env (nconc (list :raw-body raw-body)
-                                                        (handle-request http socket))))
+                                                        (handle-request http socket content-length))))
                                         (let ((res (main env)))
                                           (prog1 (handle-response http socket res)
                                             (setq delayed (functionp res))))))
@@ -285,7 +293,7 @@
                     port)
             (values host nil))))))
 
-(defun handle-request (http socket)
+(defun handle-request (http socket content-length)
   (let ((host (gethash "host" (http-headers http)))
         (headers (http-headers http))
         (uri (http-resource http)))
@@ -315,13 +323,7 @@
               :clack.streaming t
               :clack.nonblocking t
               :clack.io socket
-              :content-length (let ((content-length (gethash "content-length" headers)))
-                                (etypecase content-length
-                                  (string (if (integer-string-p content-length)
-                                              (parse-integer content-length)
-                                              (error "Invalid Content-Length header: ~S" content-length)))
-                                  (integer content-length)
-                                  (null nil)))
+              :content-length content-length
               :content-type (gethash "content-type" headers)
               :headers headers)))))
 
