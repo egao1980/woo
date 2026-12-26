@@ -1,5 +1,5 @@
 (defsystem "woo"
-  :version "0.12.2"
+  :version "0.12.3"
   :author "Eitaro Fukamachi"
   :license "MIT"
   :defsystem-depends-on ("cffi-grovel")
