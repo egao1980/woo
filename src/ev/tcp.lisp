@@ -10,6 +10,7 @@
   (:import-from :woo.ev.socket
                 :make-socket
                 :close-socket
+                :socket-open-p
                 :socket-ssl-handle
                 :socket-fd
                 :socket-read-cb
@@ -115,13 +116,14 @@
                (let ((errno (cl+ssl::ssl-get-error ssl-handle n)))
                  (declare (type fixnum errno))
                  (cond
-                   ((or (= errno cl+ssl::+ssl-error-zero-return+)
-                        (= errno cl+ssl::+ssl-error-ssl+))
+                   ((= errno cl+ssl::+ssl-error-zero-return+)
                     (close-socket socket))
+                   ((= errno cl+ssl::+ssl-error-ssl+)
+                    (close-socket socket :abort t))
                    ((= errno cl+ssl::+ssl-error-want-read+))
                    (t
                     (vom:error "Unexpected error (Code: ~D)" errno)
-                    (close-socket socket))))
+                    (close-socket socket :abort t))))
                (let ((errno (wsys:errno)))
                  (declare (type fixnum errno))
                  (cond
@@ -148,7 +150,8 @@
            (setf (socket-last-activity socket) (lev:ev-now *evloop*))
            (when read-cb
              (funcall (the function read-cb) socket *input-buffer* :start 0 :end n))
-           (unless (= n buffer-len)
+           ;; READ-CB may have closed the socket.
+           (unless (and (= n buffer-len) (socket-open-p socket))
              (return))))))))
 
 (define-c-callback timeout-cb :void ((evloop :pointer) (timer :pointer) (events :int))

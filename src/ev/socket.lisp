@@ -124,7 +124,23 @@
     (cffi:foreign-free write-watcher)
     (cffi:foreign-free timeout-timer)))
 
-(defun close-socket (socket)
+#-woo-no-ssl
+(defun free-ssl-handle (socket &key notify)
+  (let ((ssl-handle (socket-ssl-handle socket)))
+    (when ssl-handle
+      (setf (socket-ssl-handle socket) nil)
+      ;; Best effort on a non-blocking fd: never waits for the peer.
+      (when notify
+        (cl+ssl::ssl-shutdown ssl-handle))
+      (cl+ssl::ssl-free ssl-handle)
+      ;; The error queue is per thread. SSL_get_error would report an error left
+      ;; here for the next connection of this event loop.
+      (loop until (zerop (cl+ssl::err-get-error))))))
+
+(defun close-socket (socket &key abort)
+  "Close SOCKET. A TLS connection ends with a close_notify, so that the peer can
+tell the end from a cut connection (RFC 8446 6.1), unless ABORT is true."
+  (declare (ignorable abort))
   (when (socket-open-p socket)
     (setf (socket-open-p socket) nil)
     (let ((close-cb (socket-close-cb socket)))
@@ -132,6 +148,8 @@
         (setf (socket-close-cb socket) nil)
         (funcall close-cb socket)))
     (free-watchers socket)
+    #-woo-no-ssl
+    (free-ssl-handle socket :notify (not abort))
     (let ((fd (socket-fd socket)))
       (wsys:close fd)
       (remove-pointer-from-registry fd))
@@ -241,13 +259,14 @@
                (let ((errno (cl+ssl::ssl-get-error ssl-handle n)))
                  (declare (type fixnum errno))
                  (cond
-                   ((or (= errno cl+ssl::+ssl-error-zero-return+)
-                        (= errno cl+ssl::+ssl-error-ssl+))
+                   ((= errno cl+ssl::+ssl-error-zero-return+)
                     (close-socket socket))
+                   ((= errno cl+ssl::+ssl-error-ssl+)
+                    (close-socket socket :abort t))
                    ((= errno cl+ssl::+ssl-error-want-write+))
                    (t
                     (vom:error "Unexpected error (Code: ~D)" errno)
-                    (close-socket socket))))
+                    (close-socket socket :abort t))))
                (let ((errno (wsys:errno)))
                  (return-from flush-buffer
                    (cond

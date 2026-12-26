@@ -383,6 +383,23 @@
           (wev:with-async-writing (socket)
             (finish-response socket *empty-chunk*))))))
 
+(defun make-unframed-streaming-writer (socket)
+  "The streaming writer for an HTTP/1.0 client, which doesn't know
+Transfer-Encoding: the body ends when the connection closes."
+  (lambda (body &key (start 0) (end nil) (close nil))
+    (wev:with-async-writing (socket :write-cb (and close
+                                                   (lambda (socket)
+                                                     (wev:close-socket socket)))
+                                    :force-streaming t)
+      (etypecase body
+        (null)
+        (string
+         (wev:write-socket-data socket (string-to-utf-8-bytes (subseq body start end))))
+        (vector
+         (wev:write-socket-data socket body
+                                :start start
+                                :end (or end (length body))))))))
+
 (defun list-body-chunk-to-octets (chunk)
   (typecase chunk
     (string (string-to-utf-8-bytes chunk))
@@ -397,12 +414,15 @@
     (destructuring-bind (status headers &optional (body no-body))
         clack-res
       (when (eq body no-body)
-        (setf (getf headers :transfer-encoding) "chunked")
-        (setf (getf headers :content-length) nil)
-        (wev:with-async-writing (socket)
-          (write-response-headers socket status headers))
-        (return-from handle-normal-response
-          (make-streaming-writer socket)))
+        (let ((chunked (/= (http-minor-version http) 0)))
+          (setf (getf headers :transfer-encoding) (and chunked "chunked"))
+          (setf (getf headers :content-length) nil)
+          (wev:with-async-writing (socket)
+            (write-response-headers socket status headers))
+          (return-from handle-normal-response
+            (if chunked
+                (make-streaming-writer socket)
+                (make-unframed-streaming-writer socket)))))
 
       (etypecase body
         (null
